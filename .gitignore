@@ -1,2 +1,20 @@
+# ===== 数据 & 中间结果 =====
 data/
+json2pklz/
 1205/
+*.pklz
+
+# 只忽略大 JSON 数据（目录级）
+json2pklz/*.json
+data/*.json
+
+# ===== 日志 =====
+*.log
+logs/
+
+# ===== Python =====
+__pycache__/
+*.pyc
+
+# ===== IDE =====
+.vscode/
