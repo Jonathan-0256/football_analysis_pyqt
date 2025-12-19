@@ -1975,6 +1975,7 @@ class ImageSequencePlayer(QObject):
         if self.current_frame < self.total_frames - 1:
             self.current_frame += 1
             # 发出帧变化信号，供 UI 刷新
+
             try:
                 self.frame_changed.emit(self.current_frame)
             except Exception:
