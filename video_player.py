@@ -152,7 +152,7 @@ class VideoPlayerWidget(QLabel):
         # 关键点标注模式
         self.keypoint_mode = False
         self.is_annotating = False
-        self.coords = None
+        self.coords = {}
         self.current_annotation_frame: int = -1
         self.keypoints_map = {}
 
@@ -1236,10 +1236,21 @@ class VideoPlayerWidget(QLabel):
         """鼠标释放事件"""
         if self.keypoint_mode and self.is_annotating:
             print(event.pos())
-            # x, y = self._widget_point_to_image(event.pos().x(), event.pos().y())
+            x, y = self._widget_point_to_image(event.pos().x(), event.pos().y())
+            disp = self._get_display_transform(self.current_frame)
+            if disp is None:
+                print('add_saved_point: cannot get display transform')
+            else:
+                scaled_w, scaled_h, offset_x, offset_y, orig_w, orig_h = disp
+                wx = event.pos().x()
+                wy = event.pos().y()
+                nx = (wx - offset_x) / float(scaled_w) if scaled_w else 0.0
+                ny = (wy - offset_y) / float(scaled_h) if scaled_h else 0.0
+                x = max(0.0, min(1.0, nx))
+                y = max(0.0, min(1.0, ny))
             # x, y = self.pixel_to_world_coords(x, y)
-            x = float(event.pos().x() / 1064)
-            y = float(event.pos().y() / 598)
+            # x = float(event.pos().x() / 1064)
+            # y = float(event.pos().y() / 598)
             keypoint_id = self._prompt_keypoint_id()
             if keypoint_id is not None:
                 map = {keypoint_id: {"x": x, "y": y}}
@@ -2368,6 +2379,11 @@ class VideoPlayerWidget(QLabel):
                     if len(self.frame_keypoints[frame_num]) < 6:
                         self.current_annotation_frame = frame_num
                         self.keypoints_lacking.emit(frame_num)
+                        # print("frame_num", frame_num)
+                        # print("keypoint_mode:", self.keypoint_mode)
+                        # # print("frame_keypoints:", self.frame_keypoints)
+                        # print("transparent_points:", transparent_points)
+                        # print("is_annotating:", self.is_annotating)
                         self.is_annotating = True
             else:
                 print(f"无法显示图片帧 {frame_num}")
@@ -2394,27 +2410,32 @@ class VideoPlayerWidget(QLabel):
         return ids
 
     def paint_in_15frames(self, frame_idx: int):
+        if len(self.frame_keypoints[frame_idx]) >= 6:
+            print(len(self.frame_keypoints[frame_idx]))
+            return 16
         ids = self.extract_ids_and_coordinates(self.frame_keypoints[frame_idx])
         # print(ids)
         for offset in range(1, 16):
-            keypoints_num = len(self.frame_keypoints[frame_idx - offset])
-            if keypoints_num >= 6:
-                idx = self.extract_ids_and_coordinates(self.frame_keypoints[frame_idx - offset])
-                missing_ids = list(set(idx) - set(ids))
-                print(missing_ids)
-                self.coords = {ids: self.frame_keypoints[frame_idx - offset].get(ids) for ids in missing_ids}
-                print(self.coords)
-                self.show_image_frame(frame_idx, transparent_points=self.coords)
-                return -offset
-            keypoints_num = len(self.frame_keypoints[frame_idx + offset])
-            if keypoints_num >= 6:
-                idx = self.extract_ids_and_coordinates(self.frame_keypoints[frame_idx + offset])
-                missing_ids = list(set(idx) - set(ids))
-                print(missing_ids)
-                self.coords = {ids: self.frame_keypoints[frame_idx + offset].get(ids) for ids in missing_ids}
-                print(self.coords)
-                self.show_image_frame(frame_idx, transparent_points=self.coords)
-                return offset
+            if frame_idx - offset >=0:
+                keypoints_num = len(self.frame_keypoints[frame_idx - offset])
+                if keypoints_num >= 6:
+                    idx = self.extract_ids_and_coordinates(self.frame_keypoints[frame_idx - offset])
+                    missing_ids = list(set(idx) - set(ids))
+                    print(missing_ids)
+                    self.coords = {ids: self.frame_keypoints[frame_idx - offset].get(ids) for ids in missing_ids}
+                    print(self.coords)
+                    self.show_image_frame(frame_idx, transparent_points=self.coords)
+                    return -offset
+            if frame_idx + offset < self.total_frames:
+                keypoints_num = len(self.frame_keypoints[frame_idx + offset])
+                if keypoints_num >= 6:
+                    idx = self.extract_ids_and_coordinates(self.frame_keypoints[frame_idx + offset])
+                    missing_ids = list(set(idx) - set(ids))
+                    print(missing_ids)
+                    self.coords = {ids: self.frame_keypoints[frame_idx + offset].get(ids) for ids in missing_ids}
+                    print(self.coords)
+                    self.show_image_frame(frame_idx, transparent_points=self.coords)
+                    return offset
         return 0
 
     def finish_keypoints_annotation(self):
@@ -2434,7 +2455,7 @@ class VideoPlayerWidget(QLabel):
         self.show_image_frame(self.current_frame)
 
     def undo_keypoints_annotation(self):
-        self.paint_in_15frames(self.current_frame)
+        return self.paint_in_15frames(self.current_frame)
 
     def draw_detections_on_frame(
         self,

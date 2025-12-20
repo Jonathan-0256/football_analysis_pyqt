@@ -1315,10 +1315,13 @@ class MainWindow(QMainWindow):
         if self.keypoint_mode:
             self.video_player.redo_keypoints_annotation()
 
+
     def undo_keypoints(self):
         """恢复自动补全"""
         if self.keypoint_mode:
-            self.video_player.undo_keypoints_annotation()
+            offset = self.video_player.undo_keypoints_annotation()
+            if offset == 16:
+                QMessageBox.information(self, "提示", "已有6个关键点，无须补全")
 
     def finish_keypoint_annotation(self):
         """完成关键点标注"""
