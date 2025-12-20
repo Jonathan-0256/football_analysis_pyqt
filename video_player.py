@@ -107,6 +107,7 @@ class VideoPlayerWidget(QLabel):
     
     frame_changed = pyqtSignal(int)
     annotation_added = pyqtSignal(int, int)  # x, y coordinates
+    keypoints_lacking = pyqtSignal(int)
     video_loaded = pyqtSignal(str)
     video_ended = pyqtSignal()
     
@@ -147,6 +148,14 @@ class VideoPlayerWidget(QLabel):
         self.last_manual_track_id: str = ""
         self._last_annotation_use_sam: bool = True
         self._last_delete_all: bool = True
+
+        # 关键点标注模式
+        self.keypoint_mode = False
+        self.is_annotating = False
+        self.coords = None
+        self.current_annotation_frame: int = -1
+        self.keypoints_map = {}
+
         
         # 坐标转换参数 (用于像素坐标到世界坐标的转换)
         self.field_corners: Optional[List[Tuple[float, float]]] = None
@@ -170,6 +179,8 @@ class VideoPlayerWidget(QLabel):
         self.saved_lines_dirty: bool = False
         # frame index -> lines dict/list
         self.frame_lines: Dict[int, object] = {}
+        # frame index -> keypoints dict/list
+        self.frame_keypoints: Dict[int, object] = {}
         # optional id -> frame index map
         self.frame_id_map: Dict[str, int] = {}
         # mode: click to delete saved keypoint/line
@@ -189,7 +200,7 @@ class VideoPlayerWidget(QLabel):
         # store original point for potential undo (simple last-edit)
         self._last_edited_point = None
         try:
-            self._try_load_saved_lines()
+            self._try_load_saved_lines("D:\\football\\saved_image_data.json")
         except Exception:
             pass
 
@@ -708,6 +719,23 @@ class VideoPlayerWidget(QLabel):
 
             QMessageBox.warning(self, "提示", "Track ID 不能为空，请重新输入。")
 
+    def _prompt_keypoint_id(self) -> Optional[str]:
+        """弹窗请求用户输入关键点 ID。"""
+        default_value = ""
+        while True:
+            keypoint_text, ok = QInputDialog.getText(
+                self,
+                "设置 关键点 ID",
+                "请输入 关键点 ID:",
+                text=default_value
+            )
+            if not ok:
+                return None
+            keypoint_text = keypoint_text.strip()
+            if keypoint_text:
+                return keypoint_text
+            QMessageBox.warning(self, "提示", "关键点 ID 不能为空，请重新输入。")
+
     def _prompt_annotation_mode(self) -> Optional[bool]:
         """返回 True 表示使用 SAM，False 表示单帧添加。"""
         options = ["利用SAM添加", "单帧添加"]
@@ -1206,6 +1234,19 @@ class VideoPlayerWidget(QLabel):
             
     def mouseReleaseEvent(self, event: QMouseEvent):
         """鼠标释放事件"""
+        if self.keypoint_mode and self.is_annotating:
+            print(event.pos())
+            # x, y = self._widget_point_to_image(event.pos().x(), event.pos().y())
+            # x, y = self.pixel_to_world_coords(x, y)
+            x = float(event.pos().x() / 1064)
+            y = float(event.pos().y() / 598)
+            keypoint_id = self._prompt_keypoint_id()
+            if keypoint_id is not None:
+                map = {keypoint_id: {"x": x, "y": y}}
+                print(map)
+                self.coords.update(map)
+                print(self.coords)
+                self.show_image_frame(self.current_frame)
         if self.current_tool == "select":
             self.is_dragging = False
             self.drag_start_pos = None
@@ -1337,6 +1378,7 @@ class VideoPlayerWidget(QLabel):
                 # Use FrameDataHandler to manage data reading and writing
                 self.data_handler = FrameDataHandler(p)
                 self.frame_lines = self.data_handler.frame_lines
+                self.frame_keypoints = self.data_handler.frame_keypoints
                 self.frame_id_map = self.data_handler.frame_id_map
                 print(f"_try_load_saved_lines: loaded lines for {len(self.frame_lines)} frames; id map size {len(self.frame_id_map)}")
                 return
@@ -1387,7 +1429,9 @@ class VideoPlayerWidget(QLabel):
                     if idx is None:
                         continue
                     lines = entry.get('lines') or {}
+                    keypoints = entry.get('keypoints') or {}
                     self.frame_lines[int(idx)] = lines
+                    self.frame_keypoints[int(idx)] = keypoints
                     fid = str(entry.get('id') or entry.get('image_id') or '')
                     if fid:
                         self.frame_id_map[fid] = int(idx)
@@ -2123,7 +2167,7 @@ class VideoPlayerWidget(QLabel):
             self.total_frames = 0
             self.current_frame = 0
 
-        # 注册回调，让 ImageSequencePlaye  r 在帧变化时调用 show_image_frame
+        # 注册回调，让 ImageSequencePlayer 在帧变化时调用 show_image_frame
         def _frame_cb(frame_idx: int):
             # 调用在 Qt 主线程上下文中更新 UI
             try:
@@ -2136,6 +2180,8 @@ class VideoPlayerWidget(QLabel):
     def play(self):
         """开始播放"""
         if hasattr(self, 'image_player') and self.image_player:
+            if self.keypoint_mode:
+                self.is_annotating = False
             self.image_player.play()
         elif self.cap:
             super().play()
@@ -2150,6 +2196,8 @@ class VideoPlayerWidget(QLabel):
     def next_frame(self):
         """下一帧"""
         if hasattr(self, 'image_player') and self.image_player:
+            if self.keypoint_mode:
+                self.is_annotating = False
             self.image_player.next_frame()
             self.show_image_frame(self.image_player.get_current_frame())
         elif self.cap:
@@ -2158,14 +2206,21 @@ class VideoPlayerWidget(QLabel):
     def previous_frame(self):
         """上一帧"""
         if hasattr(self, 'image_player') and self.image_player:
+            if self.keypoint_mode:
+                self.is_annotating = False
             self.image_player.previous_frame()
             self.show_image_frame(self.image_player.get_current_frame())
         elif self.cap:
             super().previous_frame()
             
-    def show_image_frame(self, frame_num: int):
+    def show_image_frame(self, frame_num: int, transparent_points = None):
         """显示图片帧并绘制检测框"""
         if hasattr(self, 'image_player') and self.image_player:
+            if self.keypoint_mode:
+                if self.current_annotation_frame != frame_num:
+                    self.is_annotating = False
+                    self.current_annotation_frame = -1
+                    self.coords = {}
             frame = self.image_player.load_image(frame_num)
             if frame is not None:
                 # 获取检测数据
@@ -2258,6 +2313,18 @@ class VideoPlayerWidget(QLabel):
                                 for (cx, cy) in coords:
                                     cv2.circle(canvas, (cx, cy), radius=4, color=color, thickness=-1, lineType=cv2.LINE_AA)
                                 cv2.putText(canvas, name, (coords[0][0]+6, max(12, coords[0][1]-6)), cv2.FONT_HERSHEY_SIMPLEX, 0.45, color, 1, cv2.LINE_AA)
+                    if self.keypoint_mode and self.coords is not None:
+                        overlay = np.zeros_like(canvas, dtype=np.uint8)
+                        for key, p in self.coords.items():
+                            x = float(p.get('x', 0.0))
+                            y = float(p.get('y', 0.0))
+                            print("offset_x, scale_w, offset_y, scaled_h:", offset_x, scaled_w, offset_y, scaled_h)
+                            px = offset_x + int(round(x * scaled_w))
+                            py = offset_y + int(round(y * scaled_h))
+                            cv2.circle(overlay, (px, py), radius=4, color=(255, 0, 0), thickness=-1, lineType=cv2.LINE_AA)
+                            print("draw transparent point:", key, px, py)
+                        alpha = 0.5
+                        canvas = cv2.addWeighted(overlay, alpha, canvas, 1, 0, canvas)
                 except Exception:
                     pass
 
@@ -2297,12 +2364,78 @@ class VideoPlayerWidget(QLabel):
                 print(
                     f"显示图片帧 {frame_num}，检测到 {len(detections)} 个保存目标，{len(tracking_detections)} 个跟踪目标"
                 )
+                if self.keypoint_mode and self.frame_keypoints and not transparent_points and not self.is_annotating:
+                    if len(self.frame_keypoints[frame_num]) < 6:
+                        self.current_annotation_frame = frame_num
+                        self.keypoints_lacking.emit(frame_num)
+                        self.is_annotating = True
             else:
                 print(f"无法显示图片帧 {frame_num}")
                 self.setText(f"无法加载图片帧 {frame_num}")
         else:
             print("没有图片播放器")
-            
+
+    def act_keypoint_mode(self, enable: bool):
+        """切换关键点模式"""
+        self.keypoint_mode = enable
+        if enable:
+            # self.is_annotating = True
+            print("已启用关键点标注模式")
+        else:
+            self.is_annotating = False
+            self.coords = {}
+            self.current_annotation_frame = -1
+            print("已禁用关键点标注模式")
+
+    def extract_ids_and_coordinates(self, keypoints):
+        ids = []
+        for keypoint_id, _ in keypoints.items():
+            ids.append(keypoint_id)
+        return ids
+
+    def paint_in_15frames(self, frame_idx: int):
+        ids = self.extract_ids_and_coordinates(self.frame_keypoints[frame_idx])
+        # print(ids)
+        for offset in range(1, 16):
+            keypoints_num = len(self.frame_keypoints[frame_idx - offset])
+            if keypoints_num >= 6:
+                idx = self.extract_ids_and_coordinates(self.frame_keypoints[frame_idx - offset])
+                missing_ids = list(set(idx) - set(ids))
+                print(missing_ids)
+                self.coords = {ids: self.frame_keypoints[frame_idx - offset].get(ids) for ids in missing_ids}
+                print(self.coords)
+                self.show_image_frame(frame_idx, transparent_points=self.coords)
+                return -offset
+            keypoints_num = len(self.frame_keypoints[frame_idx + offset])
+            if keypoints_num >= 6:
+                idx = self.extract_ids_and_coordinates(self.frame_keypoints[frame_idx + offset])
+                missing_ids = list(set(idx) - set(ids))
+                print(missing_ids)
+                self.coords = {ids: self.frame_keypoints[frame_idx + offset].get(ids) for ids in missing_ids}
+                print(self.coords)
+                self.show_image_frame(frame_idx, transparent_points=self.coords)
+                return offset
+        return 0
+
+    def finish_keypoints_annotation(self):
+        self.keypoints_map[self.current_frame] = self.coords
+        # print(self.keypoints_map[self.current_frame])
+        self.frame_keypoints[self.current_frame].update(self.coords)
+        # print(self.frame_keypoints[self.current_frame])
+        # print(self.frame_lines[self.current_frame])
+        self.frame_lines[self.current_frame] = self.kp_to_line(self.frame_keypoints[self.current_frame])
+        # print(self.frame_lines[self.current_frame])
+        self.update_json(self.current_frame)
+        self.is_annotating = False
+        self.coords = {}
+
+    def redo_keypoints_annotation(self):
+        self.coords = {}
+        self.show_image_frame(self.current_frame)
+
+    def undo_keypoints_annotation(self):
+        self.paint_in_15frames(self.current_frame)
+
     def draw_detections_on_frame(
         self,
         frame: np.ndarray,
@@ -2378,6 +2511,64 @@ class VideoPlayerWidget(QLabel):
             )
 
         return frame_with_boxes
+
+    def kp_to_line(self, keypoints):
+        line_keypoints_match = {"Big rect. left bottom": [24, 68, 25],
+                                "Big rect. left main": [5, 64, 31, 46, 34, 66, 25],
+                                "Big rect. left top": [4, 62, 5],
+                                "Big rect. right bottom": [26, 69, 27],
+                                "Big rect. right main": [6, 65, 33, 56, 36, 67, 26],
+                                "Big rect. right top": [6, 63, 7],
+                                "Circle central": [32, 48, 38, 50, 42, 53, 35, 54, 43, 52, 39, 49],
+                                "Circle left": [31, 37, 47, 41, 34],
+                                "Circle right": [33, 40, 55, 44, 36],
+                                "Goal left crossbar": [16, 12],
+                                "Goal left post left": [16, 17],
+                                "Goal left post right": [12, 13],
+                                "Goal right crossbar": [15, 19],
+                                "Goal right post left": [15, 14],
+                                "Goal right post right": [19, 18],
+                                "Middle line": [2, 32, 51, 35, 29],
+                                "Side line bottom": [28, 70, 71, 29, 72, 73, 30],
+                                "Side line left": [1, 4, 8, 13, 17, 20, 24, 28],
+                                "Side line right": [3, 7, 11, 14, 18, 23, 27, 30],
+                                "Side line top": [1, 58, 59, 2, 60, 61, 3],
+                                "Small rect. left bottom": [20, 21],
+                                "Small rect. left main": [9, 21],
+                                "Small rect. left top": [8, 9],
+                                "Small rect. right bottom": [22, 23],
+                                "Small rect. right main": [10, 22],
+                                "Small rect. right top": [10, 11]}
+
+        lines = {}
+        for line_name, kp_indices in line_keypoints_match.items():
+            line = []
+            for idx in kp_indices:
+                if str(idx) in keypoints.keys():
+                    line.append({'x': keypoints[str(idx)]['x'], 'y': keypoints[str(idx)]['y']})
+            if line:
+                lines[line_name] = line
+        return lines
+
+    def update_json(self, frame_num, data_path="D:\\football\\saved_image_data.json", target_path="D:\\football\\saved_image_data1.json"):
+        """更新 JSON 数据"""
+        try:
+            with open(data_path, 'r') as f:
+                raw = json.load(f)
+            # print(raw)
+            for item in raw:
+                if item['frame'] == frame_num:
+                    former = item['lines'].copy()
+                    item['lines'] = self.frame_lines.get(frame_num, former)
+                    former = item['keypoints'].copy()
+                    item['keypoints'] = self.frame_keypoints.get(frame_num, former)
+                    break
+
+            with open(target_path, 'w') as f:
+                json.dump(raw, f, indent=2)
+            print(f"已更新 JSON 数据，帧 {frame_num}")
+        except Exception as e:
+            print(f"加载 JSON 数据时出错: {e}")
             
     
             

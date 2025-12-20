@@ -95,6 +95,7 @@ def build_frame_maps(saved_path: Path = None, frames: List[Dict[str, Any]] = Non
             frames = []
             
     frame_lines = {}
+    frame_keypoints = {}
     frame_id_map = {}
     for entry in frames:
         try:
@@ -113,12 +114,14 @@ def build_frame_maps(saved_path: Path = None, frames: List[Dict[str, Any]] = Non
             idx = int(idx)
             lines = entry.get('lines') or {}
             frame_lines[idx] = lines
+            keypoints = entry.get('keypoints') or {}
+            frame_keypoints[idx] = keypoints
             fid = str(entry.get('id') or entry.get('image_id') or '')
             if fid:
                 frame_id_map[fid] = idx
         except Exception:
             continue
-    return frame_lines, frame_id_map
+    return frame_lines, frame_keypoints, frame_id_map
 
 
 class FrameDataHandler:
@@ -129,7 +132,7 @@ class FrameDataHandler:
         self.saved_path = Path(saved_path)
         self.frames = load_saved_frames(self.saved_path)
         # Use the loaded frames to build the map, avoiding double read
-        self.frame_lines, self.frame_id_map = build_frame_maps(frames=self.frames)
+        self.frame_lines, self.frame_keypoints, self.frame_id_map = build_frame_maps(frames=self.frames)
 
     def save_line(self, frame_identifier: Any, line_name: str, points: List[Dict[str, float]]):
         """

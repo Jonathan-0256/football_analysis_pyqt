@@ -178,7 +178,7 @@ class SoccerFieldPanel(QWidget):
 		layout = QVBoxLayout()
 		layout.addWidget(self.canvas)
 		layout.addWidget(self.info_label)
-		layout.addLayout(controls_layout)
+		# layout.addLayout(controls_layout)
 		self.setLayout(layout)
 		self._image_player: Optional["ImageSequencePlayer"] = None
 		self._saved_positions_by_image: Dict[str, List[Tuple[str, float, float]]] = {}

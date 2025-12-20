@@ -96,6 +96,36 @@ class AspectRatioWidget(QWidget):
         offset_y = (available_height - target_height) // 2
         self.child.setGeometry(offset_x, offset_y, target_width, target_height)
 
+
+class ImageViewer(QWidget):
+    def __init__(self, image_path, title="关键点ID对照图"):
+        super().__init__()
+        # 设置窗口属性
+        self.setWindowTitle(title)
+        self.setWindowFlag(Qt.WindowType.Window)
+        self.setGeometry(100, 100, 600, 400)  # 初始大小
+        # 创建布局
+        layout = QVBoxLayout()
+        layout.setContentsMargins(0, 0, 0, 0)  # 无边框
+        # 创建标签用于显示图片
+        self.image_label = QLabel()
+        self.image_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        # 加载并显示图片
+        self.load_image(image_path)
+        # 将标签添加到布局
+        layout.addWidget(self.image_label)
+        self.setLayout(layout)
+
+    def load_image(self, image_path):
+        """加载并显示图片"""
+        pixmap = QPixmap(image_path)
+        if pixmap.isNull():
+            self.image_label.setText("图片加载失败")
+            self.image_label.setStyleSheet("color: red; font-size: 16px;")
+        else:
+            self.image_label.setPixmap(pixmap.scaled(
+                self.size(), Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation))
+
 class MainWindow(QMainWindow):
     """主窗口类"""
     
@@ -106,10 +136,11 @@ class MainWindow(QMainWindow):
         self.detection_results = {}
         self.player_infos = {}
         self.is_playing = False
+        self.keypoint_mode = False
         self.current_frame = 0
         self.total_frames = 0
         # 延迟加载图片序列，待 UI 初始化后再加载（避免在 log_text 等控件创建前调用 log_message）
-        self._initial_image_dir = "E:\\Git_file\\pyqt6_test\\data\\SoccerNetGS\\1211\\img1"
+        self._initial_image_dir = "D:\\football\\1211\\img1"
 
         self.track_manager_dialog: Optional[TrackIdManagerDialog] = None
 
@@ -168,7 +199,7 @@ class MainWindow(QMainWindow):
             # 查找对应的检测JSON文件
             json_file = None
             possible_json_paths = [
-                "E:\\Git_file\\pyqt6_test\\data\\results\\state_30s-1\\saved_data.json",
+                "D:\\football\\saved_data.json",
                 # "E:\\Git_file\\pyqt6_test\\data\\results\\state\\saved_data.json",
                 os.path.join(os.path.dirname(image_dir), "saved_data.json"),
                 os.path.join(image_dir, "saved_data.json")
@@ -534,6 +565,8 @@ class MainWindow(QMainWindow):
         
         # 创建停靠窗口
         self.create_dock_widgets()
+
+        self.create_keypoints_widgets()
         
     def create_menu_bar(self):
         """创建菜单栏"""
@@ -699,6 +732,20 @@ class MainWindow(QMainWindow):
         self.soccer_field_window.raise_()
         self.soccer_field_window.activateWindow()
 
+
+    def toggle_keypoints_mode(self):
+        self.seek_to_frame(0)
+        self.video_player.act_keypoint_mode(True)
+        self.keypoint_mode = True
+        self.outer_tab_widget.setCurrentIndex(1)
+        self.quit_btn.setEnabled(True)
+        self.undo_btn.setEnabled(True)
+        self.annotate_btn.setEnabled(True)
+        if not self.is_playing:
+            self.video_player.play()
+            self.play_button.setText("暂停")
+            self.is_playing = True
+
     def _on_soccer_field_window_closed(self):
         self.soccer_field_window = None
         
@@ -783,6 +830,12 @@ class MainWindow(QMainWindow):
         self.soccer_field_button.setEnabled(False)
         self.soccer_field_button.clicked.connect(self.open_soccer_field_window)
         toolbar.addWidget(self.soccer_field_button)
+
+        toolbar.addSeparator()
+        self.keypoint_button = QPushButton("关键点标注")
+        self.keypoint_button.setCheckable(True)
+        self.keypoint_button.clicked.connect(self.toggle_keypoints_mode)
+        toolbar.addWidget(self.keypoint_button)
     
     
     def set_add_tool(self):
@@ -853,6 +906,7 @@ class MainWindow(QMainWindow):
         self.video_player = VideoPlayerWidget()
         self.video_player.frame_changed.connect(self.on_frame_changed)
         self.video_player.annotation_added.connect(self.on_annotation_added)
+        self.video_player.keypoints_lacking.connect(self.on_keypoints_lacking)
         # 使用固定16:9比例容器包裹视频播放器，采用cover模式铺满区域
         self.video_container = AspectRatioWidget(16, 9, self.video_player, mode="cover")
         self.video_container.setStyleSheet("background-color: black;")
@@ -881,35 +935,126 @@ class MainWindow(QMainWindow):
         video_widget.setLayout(video_layout)
         
         return video_widget
-        
+
     def create_data_panel(self):
         """创建数据面板"""
+        # 创建外层TabWidget
+        self.outer_tab_widget = QTabWidget()
+
+        # 添加数据显示标签页
+        self.outer_tab_widget.addTab(self.create_data_display_widget(), "数据显示")
+
+        # 添加标注显示标签页
+        self.outer_tab_widget.addTab(self.create_annotation_widget(), "关键点标注")
+
+        return self.outer_tab_widget
+
+    def create_data_display_widget(self):
+        """创建数据显示页面"""
         data_widget = QWidget()
         data_layout = QVBoxLayout()
-        
-        # 创建标签页
+
+        # 创建内层标签页
         self.data_tabs = QTabWidget()
-        
+
         # 坐标图标签页
         self.coordinate_view = CoordinateViewWidget()
         self.data_tabs.addTab(self.coordinate_view, "坐标图")
-        
+
         # 轨迹图标签页
         self.trajectory_view = TrajectoryPlotWidget()
         self.data_tabs.addTab(self.trajectory_view, "轨迹图")
-        
+
         # 统计分析标签页
         self.stats_widget = self.create_stats_widget()
         self.data_tabs.addTab(self.stats_widget, "统计分析")
-        
+
         data_layout.addWidget(self.data_tabs, stretch=2)
-        
+
         # 球员信息管理面板
         self.player_panel = self.create_player_panel()
         data_layout.addWidget(self.player_panel, stretch=1)
-        
+
         data_widget.setLayout(data_layout)
         return data_widget
+
+    def create_annotation_widget(self):
+        """创建标注显示页面"""
+        annotation_widget = QWidget()
+        annotation_layout = QVBoxLayout()
+
+        if self.soccer_field_window is None:
+            self.soccer_field_window = SoccerFieldWindow(self)
+        self.soccer_field_window.set_image_player(self.image_player)
+        self.soccer_field_window.show()
+        annotation_layout.addWidget(self.soccer_field_window, stretch=4)  # 占4份空间
+
+        # 下半部分：按钮控制区域
+        control_group = QGroupBox("标注控制")
+        control_layout = QHBoxLayout()
+
+        # 创建4个功能按钮
+        self.annotate_btn = QPushButton("完成标注")
+        self.annotate_btn.setCheckable(True)
+        self.annotate_btn.setEnabled(False)
+        self.annotate_btn.clicked.connect(self.finish_keypoint_annotation)
+        self.undo_btn = QPushButton("恢复补全")
+        self.undo_btn.setEnabled(False)
+        self.undo_btn.setCheckable(True)
+        self.undo_btn.clicked.connect(self.undo_keypoints)
+        self.redo_btn = QPushButton("重画")
+        self.redo_btn.setEnabled(False)
+        self.redo_btn.setCheckable(True)
+        self.redo_btn.clicked.connect(self.redo_keypoints)
+        self.quit_btn = QPushButton("退出")
+        self.quit_btn.setEnabled(False)
+        self.quit_btn.setCheckable(True)
+        self.quit_btn.clicked.connect(self.quit_keypoint_annotation)
+
+        control_layout.addStretch(1)  # 可以在按钮前或后添加弹性空间
+        # 添加按钮到布局
+        control_layout.addWidget(self.annotate_btn, stretch=1)
+        control_layout.addWidget(self.undo_btn, stretch=1)
+        control_layout.addWidget(self.redo_btn, stretch=1)
+        control_layout.addWidget(self.quit_btn, stretch=1)
+
+        # 添加一些弹性空间使按钮居中或分散
+        control_layout.addStretch(1)  # 可以在按钮前或后添加弹性空间
+        control_group.setLayout(control_layout)
+
+        annotation_layout.addWidget(control_group, stretch=1)  # 占1份空间
+
+        annotation_widget.setLayout(annotation_layout)
+        return annotation_widget
+
+    # def create_data_panel(self):
+    #     """创建数据面板"""
+    #     data_widget = QWidget()
+    #     data_layout = QVBoxLayout()
+    #
+    #     # 创建标签页
+    #     self.data_tabs = QTabWidget()
+    #
+    #     # 坐标图标签页
+    #     self.coordinate_view = CoordinateViewWidget()
+    #     self.data_tabs.addTab(self.coordinate_view, "坐标图")
+    #
+    #     # 轨迹图标签页
+    #     self.trajectory_view = TrajectoryPlotWidget()
+    #     self.data_tabs.addTab(self.trajectory_view, "轨迹图")
+    #
+    #     # 统计分析标签页
+    #     self.stats_widget = self.create_stats_widget()
+    #     self.data_tabs.addTab(self.stats_widget, "统计分析")
+    #
+    #     data_layout.addWidget(self.data_tabs, stretch=2)
+    #
+    #     # 球员信息管理面板
+    #     self.player_panel = self.create_player_panel()
+    #     data_layout.addWidget(self.player_panel, stretch=1)
+    #
+    #     data_widget.setLayout(data_layout)
+    #     return data_widget
         
     def create_stats_widget(self):
         """创建统计部件"""
@@ -1023,6 +1168,15 @@ class MainWindow(QMainWindow):
         self.log_text.setReadOnly(True)
         self.log_dock.setWidget(self.log_text)
         self.addDockWidget(Qt.DockWidgetArea.BottomDockWidgetArea, self.log_dock)
+
+    def create_keypoints_widgets(self):
+        """创建停靠窗口"""
+        # 标注工具面板
+        self.keypoints_dock = QDockWidget("关键点", self)
+        self.keypoints_dock.setStyleSheet("QDockWidget { color: white; }")
+        self.keypoints_show = ImageViewer("C:\\Users\\yangj\\Desktop\\keypoints.png")
+        self.keypoints_dock.setWidget(self.keypoints_show)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.keypoints_dock)
         
     def dragEnterEvent(self, event: QDragEnterEvent):
         """拖拽进入事件"""
@@ -1144,6 +1298,49 @@ class MainWindow(QMainWindow):
         
         # 更新坐标图和轨迹图
         self.update_visualizations(frame_num)
+
+    def on_keypoints_lacking(self, frame_num: int):
+        if self.keypoint_mode:
+            self.stop_video()
+            offset = self.video_player.paint_in_15frames(frame_num)
+            print(offset)
+            if offset:
+                QMessageBox.warning(self, "关键点不足6个", f"已自动补足第 {frame_num + offset} 帧的关键点，若不满意请点击重画按钮")
+            else:
+                QMessageBox.warning(self, "关键点不足6个", f"15帧内无可补足关键点，请手动标注")
+            self.redo_btn.setEnabled(True)
+
+    def redo_keypoints(self):
+        """不接受自动补全/画错"""
+        if self.keypoint_mode:
+            self.video_player.redo_keypoints_annotation()
+
+    def undo_keypoints(self):
+        """恢复自动补全"""
+        if self.keypoint_mode:
+            self.video_player.undo_keypoints_annotation()
+
+    def finish_keypoint_annotation(self):
+        """完成关键点标注"""
+        if self.keypoint_mode:
+            self.video_player.finish_keypoints_annotation()
+            QMessageBox.information(self, "提示", "已完成当前帧关键点标注")
+            self.redo_btn.setEnabled(False)
+            self.toggle_play()
+
+    def quit_keypoint_annotation(self):
+        """退出关键点标注"""
+        if self.keypoint_mode:
+            self.keypoint_mode = False
+            self.video_player.act_keypoint_mode(False)
+            self.outer_tab_widget.setCurrentIndex(0)
+            self.quit_btn.setEnabled(False)
+            self.undo_btn.setEnabled(False)
+            self.annotate_btn.setEnabled(False)
+            self.redo_btn.setEnabled(False)
+            QMessageBox.information(self, "提示", "已退出关键点标注模式")
+            if not self.is_playing:
+                self.toggle_play()
         
     def update_visualizations(self, frame_num: int):
         """更新可视化组件"""
