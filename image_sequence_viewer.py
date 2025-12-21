@@ -69,6 +69,8 @@ class ImageSequenceViewer(QMainWindow):
         self._last_annotation_use_sam: bool = True
         self._last_delete_all: bool = True
 
+        self.keypoint_mode = False
+
         # Track ID 管理对话框引用
         self.track_manager_dialog: Optional[TrackIdManagerDialog] = None
         self.soccer_field_dock: Optional[SoccerFieldDock] = None
@@ -240,7 +242,7 @@ class ImageSequenceViewer(QMainWindow):
                     self.player_widget.setCursor(QCursor(Qt.CursorShape.ArrowCursor))
 
         self.delete_saved_point_button.clicked.connect(_toggle_delete_saved_point)
-        toolbar.addWidget(self.delete_saved_point_button)
+        # toolbar.addWidget(self.delete_saved_point_button)
         # # 编辑关键点（移动已保存关键点）按钮 - 切换到编辑已保存关键点的位置模式
         # self.edit_saved_point_button = QPushButton("编辑关键点")
         # self.edit_saved_point_button.setCheckable(True)
@@ -255,8 +257,8 @@ class ImageSequenceViewer(QMainWindow):
 
         # self.edit_saved_point_button.clicked.connect(_toggle_edit_saved_point)
         # toolbar.addWidget(self.edit_saved_point_button)
-        # 添加已保存关键点（添加到 saved lines）按钮
-        self.add_saved_point_button = QPushButton("添加关键点(保存)")
+
+        self.add_saved_point_button = QPushButton("关键点标注")
         self.add_saved_point_button.setCheckable(True)
         def _toggle_add_saved_point(checked: bool):
             self.add_saved_point_button.setChecked(checked)
@@ -267,8 +269,21 @@ class ImageSequenceViewer(QMainWindow):
                 else:
                     self.player_widget.setCursor(QCursor(Qt.CursorShape.ArrowCursor))
 
-        self.add_saved_point_button.clicked.connect(_toggle_add_saved_point)
+        self.add_saved_point_button.clicked.connect(self.toggle_keypoints_mode)
         toolbar.addWidget(self.add_saved_point_button)
+
+        self.keypoint_combo = QComboBox()
+        self.keypoint_combo.addItems(["完成标注", "恢复补全", "重画", "退出"])
+        toolbar.addWidget(self.keypoint_combo)
+
+        # 按钮
+        self.keypoint_btn = QPushButton("执行")
+        # 直接在连接时使用lambda判断
+        self.keypoint_btn.clicked.connect(lambda: self.keypoint_func())
+        self.keypoint_btn.setEnabled(False)
+        self.keypoint_btn.setCheckable(True)
+        toolbar.addWidget(self.keypoint_btn)
+
         # 删除工具
         self.delete_tool = QPushButton("删除")
         self.delete_tool.setCheckable(True)
@@ -301,6 +316,7 @@ class ImageSequenceViewer(QMainWindow):
         self.player_widget.setMinimumSize(400, 300)
         # 兼容旧代码路径：将 image_display 指向 player_widget
         self.image_display = self.player_widget
+        self.player_widget.keypoints_lacking.connect(self.on_keypoints_lacking)
         main_layout.addWidget(self.player_widget, stretch=1)
         
         # 控制面板
@@ -875,6 +891,16 @@ class ImageSequenceViewer(QMainWindow):
             
         self.status_label.setText(f"当前工具: {tool}")
         print(f"设置工具: {tool}")
+
+    def toggle_keypoints_mode(self):
+        self.seek_to_frame(0)
+        self.player_widget.act_keypoint_mode(True)
+        self.keypoint_mode = True
+        self.keypoint_btn.setEnabled(True)
+        if not self.image_player.is_playing:
+            self.player_widget.play()
+            self.play_button.setText("暂停")
+            self.image_player.is_playing = True
         
     def toggle_play(self):
         """切换播放/暂停"""
@@ -885,6 +911,12 @@ class ImageSequenceViewer(QMainWindow):
             else:
                 self.image_player.play()
                 self.play_button.setText("暂停")
+
+    def pause(self):
+        """停止播放"""
+        if self.image_player:
+            self.image_player.pause()
+            self.play_button.setText("播放")
                 
     def stop(self):
         """停止播放"""
@@ -927,6 +959,61 @@ class ImageSequenceViewer(QMainWindow):
             current_time = frame_num / self.image_player.fps
             total_time = self.image_player.get_total_frames() / self.image_player.fps
             self.time_label.setText(f"{self.format_time(current_time)} / {self.format_time(total_time)}")
+
+    def on_keypoints_lacking(self, frame_num: int):
+        if self.keypoint_mode:
+            self.pause()
+            print(frame_num)
+            offset = self.player_widget.paint_in_15frames(frame_num)
+            print(offset)
+            if offset:
+                QMessageBox.warning(self, "关键点不足6个", f"已自动补足第 {frame_num + offset} 帧的关键点，若不满意请点击重画按钮")
+            else:
+                QMessageBox.warning(self, "关键点不足6个", f"15帧内无可补足关键点，请手动标注")
+            # self.redo_btn.setEnabled(True)
+
+    def keypoint_func(self):
+        index = self.keypoint_combo.currentIndex()
+        # 使用match-case（Python 3.10+）或if-else
+        if index == 0:
+            self.finish_keypoint_annotation()
+        elif index == 1:
+            self.undo_keypoints()
+        elif index == 2:
+            self.redo_keypoints()
+        elif index == 3:
+            self.quit_keypoint_annotation()
+
+    def redo_keypoints(self):
+        """不接受自动补全/画错"""
+        if self.keypoint_mode:
+            self.player_widget.redo_keypoints_annotation()
+
+
+    def undo_keypoints(self):
+        """恢复自动补全"""
+        if self.keypoint_mode:
+            offset = self.player_widget.undo_keypoints_annotation()
+            if offset == 16:
+                QMessageBox.information(self, "提示", "已有6个关键点，无须补全")
+
+    def finish_keypoint_annotation(self):
+        """完成关键点标注"""
+        if self.keypoint_mode:
+            self.player_widget.finish_keypoints_annotation()
+            QMessageBox.information(self, "提示", "已完成当前帧关键点标注")
+            # self.redo_btn.setEnabled(False)
+            self.toggle_play()
+
+    def quit_keypoint_annotation(self):
+        """退出关键点标注"""
+        if self.keypoint_mode:
+            self.keypoint_mode = False
+            self.player_widget.act_keypoint_mode(False)
+            self.keypoint_btn.setEnabled(False)
+            QMessageBox.information(self, "提示", "已退出关键点标注模式")
+            if not self.image_player.is_playing:
+                self.toggle_play()
             
     def update_status(self):
         """更新状态显示"""
