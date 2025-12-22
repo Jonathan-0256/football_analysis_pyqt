@@ -140,7 +140,7 @@ class MainWindow(QMainWindow):
         self.current_frame = 0
         self.total_frames = 0
         # 延迟加载图片序列，待 UI 初始化后再加载（避免在 log_text 等控件创建前调用 log_message）
-        self._initial_image_dir = "D:\\football\\1211\\img1"
+        self._initial_image_dir = "E:\\Git_file\\pyqt6_test\\data\\SoccerNetGS\\1211\\img1"
 
         self.track_manager_dialog: Optional[TrackIdManagerDialog] = None
 
@@ -199,7 +199,7 @@ class MainWindow(QMainWindow):
             # 查找对应的检测JSON文件
             json_file = None
             possible_json_paths = [
-                "D:\\football\\saved_data.json",
+                "E:\\Git_file\\pyqt6_test\\data\\results\\state_30s-1\\saved_data.json",
                 # "E:\\Git_file\\pyqt6_test\\data\\results\\state\\saved_data.json",
                 os.path.join(os.path.dirname(image_dir), "saved_data.json"),
                 os.path.join(image_dir, "saved_data.json")
@@ -268,6 +268,9 @@ class MainWindow(QMainWindow):
             # 启用控件
             self.enable_video_controls(True)
             self.detect_button.setEnabled(True)
+
+            # 应用当前倍速
+            self.set_playback_speed(getattr(self, "current_speed", 1.0))
             
             # 显示第一帧
             self.video_player.show_image_frame(0)
@@ -925,6 +928,18 @@ class MainWindow(QMainWindow):
         self.progress_slider.setEnabled(False)
         self.progress_slider.sliderMoved.connect(self.seek_to_frame)
         control_layout.addWidget(self.progress_slider)
+
+        # 倍速按钮
+        self.speed_button = QToolButton()
+        self.speed_button.setText("1.0x")
+        self.speed_button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        speed_menu = QMenu(self.speed_button)
+        self._speed_options = [0.25, 0.5, 0.75, 1.0, 1.5, 2.0]
+        for s in self._speed_options:
+            action = speed_menu.addAction(f"{s:.2g}x")
+            action.triggered.connect(lambda checked=False, v=s: self.set_playback_speed(v))
+        self.speed_button.setMenu(speed_menu)
+        control_layout.addWidget(self.speed_button)
         
         # 帧信息显示
         self.frame_info_label = QLabel("帧: 0 / 0")
@@ -1201,6 +1216,7 @@ class MainWindow(QMainWindow):
         )
         if file_path:
             self.load_video(file_path)
+            self.set_playback_speed(getattr(self, "current_speed", 1.0))
             
     def open_image_sequence(self):
         """打开图片序列目录并加载"""
@@ -1234,6 +1250,9 @@ class MainWindow(QMainWindow):
                 
                 # 添加到最近文件列表
                 self.add_recent_file(file_path)
+
+                # 应用当前倍速
+                self.set_playback_speed(getattr(self, "current_speed", 1.0))
             else:
                 QMessageBox.warning(self, "警告", "无法加载视频文件")
                 
@@ -1248,6 +1267,27 @@ class MainWindow(QMainWindow):
         self.prev_frame_button.setEnabled(enabled)
         self.next_frame_button.setEnabled(enabled)
         self.progress_slider.setEnabled(enabled)
+        if hasattr(self, 'speed_button'):
+            self.speed_button.setEnabled(enabled)
+
+    def set_playback_speed(self, speed: float):
+        """设置全局播放倍速。"""
+        try:
+            if speed <= 0:
+                return
+            self.current_speed = float(speed)
+            if hasattr(self, 'speed_button') and self.speed_button:
+                self.speed_button.setText(f"{speed:.2g}x")
+            if hasattr(self, 'image_player') and self.image_player:
+                if hasattr(self.image_player, 'set_playback_speed'):
+                    self.image_player.set_playback_speed(speed)
+                elif hasattr(self.image_player, 'set_fps'):
+                    self.image_player.set_fps(getattr(self.image_player, 'fps', 25.0) * speed)
+            if hasattr(self, 'video_player') and self.video_player:
+                if hasattr(self.video_player, 'set_playback_speed'):
+                    self.video_player.set_playback_speed(speed)
+        except Exception as exc:
+            self.log_message(f"设置倍速失败: {exc}")
         
     def toggle_play(self):
         """切换播放/暂停"""

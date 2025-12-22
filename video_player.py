@@ -132,6 +132,8 @@ class VideoPlayerWidget(QLabel):
         self.is_playing: bool = False
         self.play_timer: QTimer = QTimer()
         self.play_timer.timeout.connect(self.next_frame)
+        self.playback_speed: float = 1.0
+        self.base_fps: float = 25.0
         
         # 标注相关
         self.annotations: Dict[int, List[Dict]] = {}  # frame_id -> annotations
@@ -200,7 +202,7 @@ class VideoPlayerWidget(QLabel):
         # store original point for potential undo (simple last-edit)
         self._last_edited_point = None
         try:
-            self._try_load_saved_lines("D:\\football\\saved_image_data.json")
+            self._try_load_saved_lines("E:\\Git_file\\pyqt6_test\\data\\results\\state_30s-1\\saved_image_data.json")
         except Exception:
             pass
 
@@ -258,6 +260,7 @@ class VideoPlayerWidget(QLabel):
             # 获取视频信息
             self.total_frames = int(self.cap.get(cv2.CAP_PROP_FRAME_COUNT))
             self.fps = self.cap.get(cv2.CAP_PROP_FPS)
+            self.base_fps = self.fps if self.fps > 0 else self.base_fps
             self.frame_width = int(self.cap.get(cv2.CAP_PROP_FRAME_WIDTH))
             self.frame_height = int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
             self.duration = self.total_frames / self.fps if self.fps > 0 else 0
@@ -574,8 +577,9 @@ class VideoPlayerWidget(QLabel):
         if not self.cap:
             return
             
-        if self.fps > 0:
-            interval = int(1000 / self.fps)  # 毫秒
+        eff_fps = self.get_effective_fps()
+        if eff_fps > 0:
+            interval = int(1000 / eff_fps)  # 毫秒
             self.play_timer.start(interval)
             self.is_playing = True
             
@@ -613,6 +617,40 @@ class VideoPlayerWidget(QLabel):
 
         if 0 <= frame_num < self.total_frames:
             self.show_frame(frame_num)
+
+    def set_playback_speed(self, speed: float) -> None:
+        """设置播放倍速，兼容视频与图片序列。"""
+        try:
+            if speed <= 0:
+                return
+            self.playback_speed = float(speed)
+
+            if hasattr(self, 'image_player') and self.image_player:
+                if hasattr(self.image_player, 'set_playback_speed'):
+                    self.image_player.set_playback_speed(self.playback_speed)
+                elif hasattr(self.image_player, 'set_fps'):
+                    self.image_player.set_fps(getattr(self.image_player, 'fps', 25.0) * self.playback_speed)
+            else:
+                # 视频模式，重启定时器以应用新速度
+                if self.is_playing:
+                    eff_fps = self.get_effective_fps()
+                    if eff_fps > 0:
+                        interval = int(1000 / eff_fps)
+                        self.play_timer.start(interval)
+        except Exception as exc:
+            print(f"VideoPlayerWidget: set_playback_speed 失败: {exc}")
+
+    def get_effective_fps(self) -> float:
+        """返回当前播放的实际 FPS（包含倍速）。"""
+        if hasattr(self, 'image_player') and self.image_player:
+            try:
+                return float(getattr(self.image_player, 'fps', self.base_fps))
+            except Exception:
+                return self.base_fps
+        try:
+            return float(self.base_fps) * float(self.playback_speed)
+        except Exception:
+            return self.fps
             
     def set_current_tool(self, tool: str):
         """设置当前工具"""
@@ -2172,6 +2210,11 @@ class VideoPlayerWidget(QLabel):
         self.image_player = image_player
         self.cap = None  # 禁用视频播放
         try:
+            self.base_fps = float(getattr(self.image_player, 'fps', self.base_fps))
+            self.playback_speed = 1.0
+        except Exception:
+            pass
+        try:
             self.total_frames = self.image_player.get_total_frames()
             self.current_frame = self.image_player.get_current_frame()
         except Exception:
@@ -2571,7 +2614,7 @@ class VideoPlayerWidget(QLabel):
                 lines[line_name] = line
         return lines
 
-    def update_json(self, frame_num, data_path="D:\\football\\saved_image_data.json", target_path="D:\\football\\saved_image_data1.json"):
+    def update_json(self, frame_num, data_path="E:\\Git_file\\pyqt6_test\\data\\results\\state_30s-1\\saved_image_data.json", target_path="E:\\Git_file\\pyqt6_test\\data\\results\\state_30s-1\\saved_image_data1.json"):
         """更新 JSON 数据"""
         try:
             with open(data_path, 'r') as f:

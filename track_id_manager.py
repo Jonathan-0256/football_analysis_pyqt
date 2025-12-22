@@ -18,6 +18,7 @@ from PyQt6.QtWidgets import (
     QPushButton,
     QComboBox,
     QLineEdit,
+    QInputDialog,
     QMessageBox,
     QAbstractItemView,
 )
@@ -33,6 +34,7 @@ class TrackIdManagerDialog(QDialog):
         image_player: ImageSequencePlayer,
         jump_callback: Callable[[int], None],
         refresh_callback: Optional[Callable[[], None]] = None,
+        lock_callback: Optional[Callable[[str], None]] = None,
         parent=None,
     ) -> None:
         super().__init__(parent)
@@ -42,6 +44,7 @@ class TrackIdManagerDialog(QDialog):
         self.image_player = image_player
         self.jump_callback = jump_callback
         self.refresh_callback = refresh_callback
+        self.lock_callback = lock_callback
 
         self.track_occurrences: Dict[str, List[int]] = {}
         self.current_frame: int = -1
@@ -101,6 +104,9 @@ class TrackIdManagerDialog(QDialog):
 
         footer_layout = QHBoxLayout()
         footer_layout.addStretch(1)
+        self.lock_btn = QPushButton("锁定并监控")
+        self.lock_btn.clicked.connect(self._lock_track_id)
+        footer_layout.addWidget(self.lock_btn)
         self.refresh_btn = QPushButton("刷新列表")
         self.refresh_btn.clicked.connect(lambda: self.populate_tracks(focus_frame=self.current_frame))
         footer_layout.addWidget(self.refresh_btn)
@@ -267,10 +273,27 @@ class TrackIdManagerDialog(QDialog):
             QMessageBox.information(self, "提示", "请先选择需要修改的 Track ID")
             return
 
-        new_track_id = self.rename_edit.text().strip()
-        if not new_track_id:
-            QMessageBox.warning(self, "提示", "新的 Track ID 不能为空")
+        # 限制可选目标 ID 为 1-30，避免输入超范围值
+        candidate_ids = [str(i) for i in range(1, 26)]
+        default_index = 0
+        try:
+            default_index = candidate_ids.index(track_id)
+        except ValueError:
+            default_index = 0
+
+        selection, ok = QInputDialog.getItem(
+            self,
+            "选择新的 Track ID",
+            "请选择要改成的目标 ID (1-25):",
+            candidate_ids,
+            default_index,
+            False,
+        )
+        if not ok:
             return
+
+        new_track_id = selection.strip()
+        self.rename_edit.setText(new_track_id)
 
         if new_track_id == track_id:
             QMessageBox.information(self, "提示", "新的 Track ID 与原值相同，无需修改")
@@ -297,6 +320,22 @@ class TrackIdManagerDialog(QDialog):
         self.populate_tracks(selected_track_id=new_track_id, focus_frame=self.current_frame)
         if self.refresh_callback:
             self.refresh_callback()
+
+    def _lock_track_id(self) -> None:
+        track_id = self._current_track_id()
+        if not track_id:
+            QMessageBox.information(self, "提示", "请先选择需要锁定的 Track ID")
+            return
+
+        if not self.lock_callback:
+            QMessageBox.warning(self, "提示", "当前窗口未提供锁定回调，无法启用自动暂停")
+            return
+
+        try:
+            self.lock_callback(track_id)
+            QMessageBox.information(self, "已锁定", f"已锁定 Track {track_id}，播放时将监控缺失并自动暂停")
+        except Exception as exc:
+            QMessageBox.warning(self, "提示", f"锁定 Track ID 失败: {exc}")
 
     # ------------------------------------------------------------------
     # 工具方法

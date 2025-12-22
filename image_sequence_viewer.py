@@ -31,6 +31,7 @@ from PyQt6.QtGui import (
 )
 
 from image_sequence_player import ImageSequencePlayer
+from automatic_pause import AutomaticPauseController
 from video_player import VideoPlayerWidget
 from data_models import DetectionData, DetectionDataLoader
 from track_id_manager import TrackIdManagerDialog
@@ -53,6 +54,9 @@ class ImageSequenceViewer(QMainWindow):
         # 播放器
         self.image_player: Optional[ImageSequencePlayer] = None
         self.current_frame = 0
+        self.auto_pause_controller: Optional[AutomaticPauseController] = None
+        self._last_locked_track: Optional[str] = None
+        self.current_speed = 1.0
         
         # 工具状态
         self.current_tool = "select"
@@ -73,6 +77,7 @@ class ImageSequenceViewer(QMainWindow):
 
         # Track ID 管理对话框引用
         self.track_manager_dialog: Optional[TrackIdManagerDialog] = None
+        self.track_manager_dock: Optional[QDockWidget] = None
         self.soccer_field_dock: Optional[SoccerFieldDock] = None
         
         # 初始化UI
@@ -332,6 +337,18 @@ class ImageSequenceViewer(QMainWindow):
         self.progress_slider.setEnabled(False)
         self.progress_slider.sliderMoved.connect(self.seek_to_frame)
         control_layout.addWidget(self.progress_slider)
+
+        # 倍速按钮
+        self.speed_button = QToolButton()
+        self.speed_button.setText("1.0x")
+        self.speed_button.setPopupMode(QToolButton.ToolButtonPopupMode.MenuButtonPopup)
+        speed_menu = QMenu(self.speed_button)
+        self._speed_options = [0.25, 0.5, 0.75, 1.0, 1.5, 2.0]
+        for s in self._speed_options:
+            action = speed_menu.addAction(f"{s:.2g}x")
+            action.triggered.connect(lambda checked=False, v=s: self.set_playback_speed(v))
+        self.speed_button.setMenu(speed_menu)
+        control_layout.addWidget(self.speed_button)
         
         # 帧信息显示
         self.frame_info_label = QLabel("帧: 0 / 0")
@@ -462,33 +479,27 @@ class ImageSequenceViewer(QMainWindow):
                 QMessageBox.critical(self, "错误", f"加载检测数据失败: {str(e)}")
                 
     def open_track_manager_dialog(self):
-        """显示 Track ID 管理对话框。"""
+        """在同一窗口内显示 Track ID 管理器（停靠面板）。"""
         if not self.image_player:
+            QMessageBox.information(self, "提示", "请先加载图片序列")
             return
 
-        def jump_to(frame_idx: int) -> None:
-            self.seek_to_frame(frame_idx)
+        dock = self._ensure_track_manager_dock()
+        if not dock:
+            return
 
-        def refresh_current_frame() -> None:
-            self.show_current_frame()
+        try:
+            dock.show()
+            dock.raise_()
+        except Exception:
+            pass
 
         if self.track_manager_dialog:
             try:
-                self.track_manager_dialog.close()
+                self.track_manager_dialog.set_current_frame(self.current_frame)
             except Exception:
                 pass
-
-        self.track_manager_dialog = TrackIdManagerDialog(
-            image_player=self.image_player,
-            jump_callback=jump_to,
-            refresh_callback=refresh_current_frame,
-            parent=self
-        )
-        self.track_manager_dialog.set_current_frame(self.current_frame)
-        self.track_manager_dialog.show()
-        self.track_manager_dialog.raise_()
-        self.track_manager_dialog.activateWindow()
-        print("ImageSequenceViewer: Track ID 管理对话框已打开")
+        print("ImageSequenceViewer: Track ID 管理面板已打开")
 
     def toggle_soccer_field_panel(self, checked: bool):
         """显示或关闭球员坐标图停靠面板。"""
@@ -529,6 +540,50 @@ class ImageSequenceViewer(QMainWindow):
             self.soccer_field_button.setChecked(checked)
             self.soccer_field_button.blockSignals(block)
 
+    def _ensure_track_manager_dock(self) -> Optional[QDockWidget]:
+        """创建或返回 Track ID 管理停靠面板。"""
+        if self.track_manager_dock is not None:
+            return self.track_manager_dock
+
+        if not self.image_player:
+            return None
+
+        def jump_to(frame_idx: int) -> None:
+            self.seek_to_frame(frame_idx)
+
+        def refresh_current_frame() -> None:
+            self.show_current_frame()
+
+        try:
+            manager_widget = TrackIdManagerDialog(
+                image_player=self.image_player,
+                jump_callback=jump_to,
+                refresh_callback=refresh_current_frame,
+                lock_callback=self._lock_track_id,
+                parent=self,
+            )
+            manager_widget.set_current_frame(self.current_frame)
+
+            dock = QDockWidget("Track ID 管理", self)
+            dock.setAllowedAreas(Qt.DockWidgetArea.LeftDockWidgetArea | Qt.DockWidgetArea.RightDockWidgetArea)
+            dock.setWidget(manager_widget)
+            dock.visibilityChanged.connect(self._on_track_manager_visibility_changed)
+            self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
+
+            self.track_manager_dialog = manager_widget
+            self.track_manager_dock = dock
+            return dock
+        except Exception:
+            self.track_manager_dialog = None
+            self.track_manager_dock = None
+            return None
+
+    def _on_track_manager_visibility_changed(self, visible: bool) -> None:
+        """停靠面板关闭时清理引用。"""
+        if not visible:
+            # 保留 dock 以便再次显示，但刷新指针
+            pass
+
     def setup_player(self):
         """设置播放器"""
         if not self.image_player:
@@ -539,6 +594,19 @@ class ImageSequenceViewer(QMainWindow):
             self.player_widget.set_image_player(self.image_player)
         except Exception:
             pass
+
+        # 初始化自动暂停控制器，便于锁定 track 进行缺失监控
+        try:
+            self.auto_pause_controller = AutomaticPauseController(
+                self.image_player,
+                self.player_widget,
+                parent=self,
+                logger=self._log_auto_pause,
+            )
+            if self._last_locked_track:
+                self.auto_pause_controller.lock_target(self._last_locked_track, enable=True)
+        except Exception:
+            self.auto_pause_controller = None
         
         self.total_frames = self.image_player.get_total_frames()
         self.progress_slider.setMaximum(self.total_frames - 1)
@@ -547,6 +615,12 @@ class ImageSequenceViewer(QMainWindow):
         
         # 连接信号
         self.image_player.frame_changed.connect(self.on_frame_changed)
+
+        # 应用当前倍速
+        try:
+            self.set_playback_speed(getattr(self, "current_speed", 1.0))
+        except Exception:
+            pass
         
         if hasattr(self, 'track_manager_button') and self.track_manager_button:
             self.track_manager_button.setEnabled(True)
@@ -554,6 +628,12 @@ class ImageSequenceViewer(QMainWindow):
             self.soccer_field_button.setEnabled(True)
         if self.soccer_field_dock:
             self.soccer_field_dock.set_image_player(self.image_player)
+        if self.track_manager_dialog:
+            try:
+                self.track_manager_dialog.image_player = self.image_player
+                self.track_manager_dialog.populate_tracks(focus_frame=self.current_frame)
+            except Exception:
+                pass
 
         # 显示第一帧
         self.show_current_frame()
@@ -923,6 +1003,40 @@ class ImageSequenceViewer(QMainWindow):
         if self.image_player:
             self.image_player.stop()
             self.play_button.setText("播放")
+
+    def _lock_track_id(self, track_id: str) -> None:
+        """锁定指定 track_id，播放时若缺失自动暂停并提示标注。"""
+        if not track_id or not self.image_player or not self.player_widget:
+            return
+        if not self.auto_pause_controller:
+            try:
+                self.auto_pause_controller = AutomaticPauseController(
+                    self.image_player,
+                    self.player_widget,
+                    parent=self,
+                    logger=self._log_auto_pause,
+                )
+            except Exception:
+                self.auto_pause_controller = None
+        if self.auto_pause_controller:
+            self._last_locked_track = track_id
+            self.auto_pause_controller.lock_target(track_id, enable=True)
+            self.status_label.setText(f"已锁定 Track {track_id}，播放时监控缺失")
+
+    def set_playback_speed(self, speed: float) -> None:
+        """设置播放倍速，更新播放器与按钮。"""
+        try:
+            if speed <= 0:
+                return
+            self.current_speed = float(speed)
+            if hasattr(self, 'speed_button') and self.speed_button:
+                self.speed_button.setText(f"{speed:.2g}x")
+            if self.image_player and hasattr(self.image_player, "set_playback_speed"):
+                self.image_player.set_playback_speed(self.current_speed)
+            if hasattr(self, "player_widget") and self.player_widget and hasattr(self.player_widget, "set_playback_speed"):
+                self.player_widget.set_playback_speed(self.current_speed)
+        except Exception:
+            pass
             
     def next_frame(self):
         """下一帧"""
@@ -955,9 +1069,18 @@ class ImageSequenceViewer(QMainWindow):
                 pass
         
         # 更新时间显示
-        if self.image_player.fps > 0:
-            current_time = frame_num / self.image_player.fps
-            total_time = self.image_player.get_total_frames() / self.image_player.fps
+        eff_fps = 0.0
+        try:
+            if hasattr(self, "player_widget") and hasattr(self.player_widget, "get_effective_fps"):
+                eff_fps = float(self.player_widget.get_effective_fps())
+            elif self.image_player:
+                eff_fps = float(getattr(self.image_player, "fps", 0.0))
+        except Exception:
+            eff_fps = 0.0
+
+        if eff_fps > 0:
+            current_time = frame_num / eff_fps
+            total_time = self.image_player.get_total_frames() / eff_fps
             self.time_label.setText(f"{self.format_time(current_time)} / {self.format_time(total_time)}")
 
     def on_keypoints_lacking(self, frame_num: int):
@@ -1026,6 +1149,12 @@ class ImageSequenceViewer(QMainWindow):
             self.status_label.setText(
                 f"帧 {self.current_frame}: 保存检测 {len(detections)} 个，跟踪检测 {len(tracking)} 个"
             )
+
+    def _log_auto_pause(self, msg: str) -> None:
+        try:
+            self.status_label.setText(msg)
+        except Exception:
+            pass
             
     def on_zoom_changed(self, value: int):
         """缩放变化"""
@@ -1135,6 +1264,12 @@ class ImageSequenceViewer(QMainWindow):
             except Exception:
                 pass
             self.track_manager_dialog = None
+        if self.track_manager_dock:
+            try:
+                self.track_manager_dock.close()
+            except Exception:
+                pass
+            self.track_manager_dock = None
 
         if self.soccer_field_dock:
             try:

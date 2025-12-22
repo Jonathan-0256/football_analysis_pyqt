@@ -29,6 +29,7 @@ class ImageSequencePlayer(QObject):
         super().__init__()
         self.image_dir = Path(image_dir)
         self.fps = fps
+        self._base_fps = float(fps) if fps else 25.0
         self.current_frame = 0
         self.total_frames = 0
         self.is_playing = False
@@ -1858,7 +1859,8 @@ class ImageSequencePlayer(QObject):
             return False
 
         changed = False
-        old_key = str(old_track_id)
+        old_key = self._normalize_track_key(old_track_id)
+        new_key_norm = self._normalize_track_key(new_track_id)
 
         if include_tracking:
             for frame_idx, dets in self.tracking_detections_by_frame.items():
@@ -1867,7 +1869,7 @@ class ImageSequencePlayer(QObject):
                     tid = det.get('track_id') if isinstance(det, dict) else None
                     if tid is None:
                         continue
-                    if str(tid) == old_key:
+                    if self._normalize_track_key(tid) == old_key:
                         det['track_id'] = self._convert_track_id_value(new_track_id, tid)
                         changed = True
                         frame_changed = True
@@ -1885,7 +1887,7 @@ class ImageSequencePlayer(QObject):
                         tid = det.get('track_id') or det.get('id') or det.get('trackId') or det.get('track')
                         if tid is None:
                             continue
-                        if str(tid) == old_key:
+                        if self._normalize_track_key(tid) == old_key:
                             new_value = self._convert_track_id_value(new_track_id, tid)
                             det['track_id'] = new_value
                             changed = True
@@ -1894,7 +1896,7 @@ class ImageSequencePlayer(QObject):
                         tid = getattr(det, 'track_id', None)
                         if tid is None:
                             continue
-                        if str(tid) == old_key:
+                        if self._normalize_track_key(tid) == old_key:
                             new_value = self._convert_track_id_value(new_track_id, tid)
                             try:
                                 setattr(det, 'track_id', new_value)
@@ -1910,8 +1912,122 @@ class ImageSequencePlayer(QObject):
 
         if changed:
             print(f"ImageSequencePlayer: track_id {old_key} 已重命名为 {new_track_id}")
+            # 同步写回 saved_data.json（detection_json_path）以保持持久化
+            self._update_detection_file_track_id(old_key, new_track_id)
 
         return changed
+
+    def _update_detection_file_track_id(self, old_track_id: str, new_track_id: str) -> None:
+        """将 detection_json_path（saved_data.json）中匹配的 track_id 更新为新值，保持数字格式（如 2.0）。"""
+        if not self.detection_json_path:
+            return
+        path = Path(self.detection_json_path)
+        if not path.exists():
+            return
+
+        old_norm = self._normalize_track_key(old_track_id)
+
+        def _set_track_fields(entry: dict, new_val: object) -> bool:
+            updated = False
+            for key in ("track_id", "id", "track"):
+                if key in entry:
+                    if self._normalize_track_key(entry.get(key)) == old_norm:
+                        entry[key] = new_val
+                        updated = True
+            return updated
+
+        def _to_number(val: str):
+            try:
+                return float(val)
+            except Exception:
+                return val
+
+        new_val = _to_number(new_track_id)
+        old_key = old_norm
+
+        # 优先尝试整体加载 JSON
+        try:
+            with path.open('r', encoding='utf-8') as f:
+                content = f.read()
+            parsed = json.loads(content)
+        except Exception:
+            parsed = None
+
+        def _process_list(lst: list) -> Tuple[list, bool]:
+            changed = False
+            out = []
+            for item in lst:
+                if isinstance(item, dict):
+                    if _set_track_fields(item, new_val):
+                        changed = True
+                    out.append(item)
+                else:
+                    out.append(item)
+            return out, changed
+
+        wrote = False
+        if isinstance(parsed, list):
+            updated_list, changed_any = _process_list(parsed)
+            if changed_any:
+                try:
+                    with path.open('w', encoding='utf-8') as f:
+                        json.dump(updated_list, f, ensure_ascii=False, indent=2)
+                    wrote = True
+                except Exception:
+                    pass
+
+        elif isinstance(parsed, dict):
+            changed_any = False
+            if 'data' in parsed and isinstance(parsed['data'], list):
+                updated_data, changed_any = _process_list(parsed['data'])
+                parsed['data'] = updated_data
+            else:
+                if _set_track_fields(parsed, new_val):
+                    changed_any = True
+            if changed_any:
+                try:
+                    with path.open('w', encoding='utf-8') as f:
+                        json.dump(parsed, f, ensure_ascii=False, indent=2)
+                    wrote = True
+                except Exception:
+                    pass
+
+        if wrote:
+            print(f"ImageSequencePlayer: detection_json_path 已同步 track_id {old_key} -> {new_track_id}")
+            return
+
+        # 回退：按行处理（NDJSON 或无法整体解析的场景）
+        try:
+            with path.open('r', encoding='utf-8') as f:
+                lines = f.readlines()
+        except Exception:
+            return
+
+        changed_any = False
+        new_lines: List[str] = []
+        for line in lines:
+            stripped = line.strip()
+            if not stripped:
+                new_lines.append(line)
+                continue
+            try:
+                obj = json.loads(stripped)
+            except Exception:
+                new_lines.append(line)
+                continue
+            if isinstance(obj, dict) and _set_track_fields(obj, new_val):
+                changed_any = True
+                new_lines.append(json.dumps(obj, ensure_ascii=False) + '\n')
+            else:
+                new_lines.append(line)
+
+        if changed_any:
+            try:
+                with path.open('w', encoding='utf-8') as f:
+                    f.writelines(new_lines)
+                print(f"ImageSequencePlayer: detection_json_path(行模式) 已同步 track_id {old_key} -> {new_track_id}")
+            except Exception:
+                pass
     # --- Playback API (used by VideoPlayerWidget) ---
     
     def play(self):
@@ -1951,6 +2067,16 @@ class ImageSequencePlayer(QObject):
             print(f"ImageSequencePlayer: FPS 设置为 {self.fps}")
         except Exception as e:
             print(f"ImageSequencePlayer: 无法设置 FPS: {e}")
+
+    def set_playback_speed(self, speed: float) -> None:
+        """按倍速调整播放（基于初始化 FPS）。"""
+        try:
+            if speed <= 0:
+                return
+            target_fps = self._base_fps * float(speed)
+            self.set_fps(target_fps)
+        except Exception as exc:
+            print(f"ImageSequencePlayer: set_playback_speed 失败: {exc}")
 
     def shutdown_preloader(self, join_timeout: float = 1.0):
         """停止并清理后台预加载线程（如果存在）。"""
@@ -2219,8 +2345,8 @@ class ImageSequencePlayer(QObject):
                 "frame_idx": int(frame_idx),
                 "obj_id": obj_id,
                 "bbox": bbox_xyxy,
-                "max_frame_num_to_track": 30,
-                "max_frame_num_to_track_backward": 100,
+                "max_frame_num_to_track": 50,
+                "max_frame_num_to_track_backward": 0,
             }
 
             payload_json = json.dumps(payload, ensure_ascii=False)
